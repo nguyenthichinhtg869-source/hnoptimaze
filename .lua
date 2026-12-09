@@ -1,26 +1,14 @@
---[[ 
-    Tên: HNPS99 Optimaze🚀
-    Chạy trên: Fluxus, Delta, Hydrogen, Wave, v.v.
-]]
-
--- Tải thư viện Menu (Nếu bạn dùng Library khác, hãy thay link này)
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/x symmetric/UI-Library/main/source.lua"))() 
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/xsymmetric/UI-Library/main/source.lua"))()
 local Window = Library.CreateLib("HNPS99 Optimaze🚀", 15)
-
 local Tab = Window:CreateTab("Main Optimaze")
 
 -- 1. Super Optimize
 Tab:CreateToggle(function(state)
-    if state then
-        game.Lighting.GlobalShadows = false
-        game.Lighting.FogEnd = 100000
-    else
-        game.Lighting.GlobalShadows = true
-        game.Lighting.FogEnd = 1000
-    end
+    game.Lighting.GlobalShadows = not state
+    game.Lighting.FogEnd = state and 100000 or 1000
 end, "Super Optimize", "Tối ưu ánh sáng & bóng đổ")
 
--- 2. Gi lảm Lag
+-- 2. Giảm Lag
 Tab:CreateButton(function()
     for _, v in pairs(game.Workspace:GetDescendants()) do
         if v:IsA("BasePart") and v.CanCollide == false then v.CanTouch = false end
@@ -29,14 +17,8 @@ end, "Giảm Lag", "Tắt va chạm không cần thiết")
 
 -- 3. Boost FPS
 Tab:CreateToggle(function(state)
-    if state then
-        for _, v in pairs(game.Workspace:GetDescendants()) do
-            if v:IsA("ParticleEmitter") or v:IsA("Trail") then v.Enabled = false end
-        end
-    else
-        for _, v in pairs(game.Workspace:GetDescendants()) do
-            if v:IsA("ParticleEmitter") or v:IsA("Trail") then v.Enabled = true end
-        end
+    for _, v in pairs(game.Workspace:GetDescendants()) do
+        if v:IsA("ParticleEmitter") or v:IsA("Trail") then v.Enabled = not state end
     end
 end, "Boost FPS", "Tắt hiệu ứng hạt & vệt sáng")
 
@@ -51,7 +33,7 @@ Tab:CreateToggle(function(state)
     local white = game.CoreGui:FindFirstChild("WhiteScreen") or Instance.new("ScreenGui", game.CoreGui)
     white.Name = "WhiteScreen"
     white.Enabled = state
-end, "Bật/Tắt Màn Trình Trắng", "Ẩn/Hiện lớp phủ trắng khi AFK")
+end, "Bật/Tắt Màn Trắng", "Ẩn/Hiện lớp phủ trắng khi AFK")
 
 -- 6. Xoá hiệu ứng
 Tab:CreateButton(function()
@@ -60,7 +42,7 @@ Tab:CreateButton(function()
     end
 end, "Xoá Hiệu Ứng", "Xoá sạch các hạt gây nặng máy")
 
--- 7. Ẩn Player (Visual)
+-- 7. Ẩn Player
 Tab:CreateToggle(function(state)
     for _, p in pairs(game.Players:GetPlayers()) do
         if p.Character then
@@ -71,7 +53,7 @@ Tab:CreateToggle(function(state)
     end
 end, "Ẩn Player", "Chỉ ẩn hình ảnh người chơi")
 
--- 8. Delete Map (Keep Items)
+-- 8. Delete Map
 Tab:CreateButton(function()
     for _, v in pairs(game.Workspace:GetDescendants()) do
         if v:IsA("Part") and v.Name ~= "Item" and v.Name ~= "Coin" and v.Name ~= "Chest" then
