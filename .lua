@@ -2,6 +2,8 @@
 --  HNPS99 Optimaze 🚀  |  Menu tối ưu hoá cho Pet Simulator 99
 --  Chạy được trên mọi executor: Delta / Xeno / Solara / Fluxus / Arceus ...
 --  Phím tắt: RightShift = ẩn / hiện menu
+--  v1.1: sửa lỗi mở menu không đóng được, bấm tab không hiện,
+--        nút ✕ to hơn cho cảm ứng, kéo menu không tuột khỏi màn hình
 --=====================================================================
 
 --==================== CHỜ GAME LOAD ====================
@@ -31,6 +33,54 @@ if not PlayerGui then
 end
 
 --==================== TƯƠNG THÍCH EXECUTOR ====================
+-- Executor cũ / sandbox thiếu hàm → tự bù, không để script chết giữa đường
+if not table.clear then
+	table.clear = function(t)
+		if type(t) == "table" then
+			for k in pairs(t) do
+				t[k] = nil
+			end
+		end
+	end
+end
+if type(task) ~= "table" then
+	task = {}
+end
+if not task.wait then
+	task.wait = function(n)
+		if n and n > 0 then
+			wait(n)
+		else
+			wait()
+		end
+	end
+end
+if not task.spawn then
+	task.spawn = function(fn, ...)
+		local co = coroutine.create(fn)
+		local ok, err = coroutine.resume(co, ...)
+		if not ok then
+			warn("[HNPS99] " .. tostring(err))
+		end
+		return co
+	end
+end
+if not task.delay then
+	task.delay = function(n, fn, ...)
+		local args = { ... }
+		local nargs = select("#", ...)
+		return coroutine.wrap(function()
+			wait(n or 0)
+			local ok, err = pcall(function()
+				fn(unpack(args, 1, nargs))
+			end)
+			if not ok then
+				warn("[HNPS99] " .. tostring(err))
+			end
+		end)()
+	end
+end
+
 local f_gethui = gethui
 local f_setfps = setfpscap
 local f_protect = protectgui or (syn and syn.protect_gui)
@@ -93,14 +143,104 @@ local function mk(class, props, parent)
 end
 
 local function tween(obj, time, props, style, dir)
-	local ti = TweenInfo.new(
-		time or 0.2,
-		style or Enum.EasingStyle.Quart,
-		dir or Enum.EasingDirection.Out
-	)
-	local t = TweenService:Create(obj, ti, props)
-	t:Play()
-	return t
+	if not obj then
+		return nil
+	end
+	local ok, t = pcall(function()
+		local ti = TweenInfo.new(
+			time or 0.2,
+			style or Enum.EasingStyle.Quart,
+			dir or Enum.EasingDirection.Out
+		)
+		return TweenService:Create(obj, ti, props)
+	end)
+	if ok and t then
+		pcall(function()
+			t:Play()
+		end)
+		return t
+	end
+	-- hiệu ứng lỗi thì áp thẳng giá trị, không để menu kẹt
+	pcall(function()
+		for k, v in pairs(props or {}) do
+			obj[k] = v
+		end
+	end)
+	return nil
+end
+
+-- hẹn giờ an toàn: task.delay hỏng thì chạy ngay
+local function after(sec, fn)
+	local ok = pcall(function()
+		task.delay(sec, function()
+			local ok2, err = pcall(fn)
+			if not ok2 then
+				pcall(function()
+					warn("[HNPS99] " .. tostring(err))
+				end)
+			end
+		end)
+	end)
+	if not ok then
+		pcall(fn)
+	end
+end
+
+-- bấm an toàn: nhận cả chuột lẫn chạm, chống bấm đôi
+local function bind(btn, fn)
+	if not btn then
+		return
+	end
+	local last = nil
+	local function fire()
+		local now = os.clock()
+		-- lần bấm đầu tiên luôn ăn (tránh bị chặn khi os.clock còn nhỏ)
+		if last and (now - last) < 0.12 then
+			return
+		end
+		last = now
+		local ok, err = pcall(fn)
+		if not ok then
+			pcall(function()
+				warn("[HNPS99] " .. tostring(err))
+			end)
+		end
+	end
+	-- 1) chuột (PC + đa số executor)
+	pcall(function()
+		btn.MouseButton1Click:Connect(fire)
+	end)
+	-- 2) cảm ứng: có executor / điện thoại không bắn MouseButton1Click,
+	--    nên bắt thêm InputBegan + InputEnded cho chắc ăn
+	local arming = nil
+	pcall(function()
+		btn.InputBegan:Connect(function(input)
+			local t = input.UserInputType
+			if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+				arming = true
+			end
+		end)
+	end)
+	pcall(function()
+		btn.InputEnded:Connect(function(input)
+			if not arming then
+				return
+			end
+			local t = input.UserInputType
+			if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+				arming = nil
+				fire()
+			end
+		end)
+	end)
+	pcall(function()
+		btn.Activated:Connect(fire)
+	end)
+	pcall(function()
+		btn.MouseButton1Down:Connect(function()
+			tween(btn, 0.08, { BackgroundTransparency = math.min((btn.BackgroundTransparency or 0) + 0.15, 1) })
+		end)
+	end)
 end
 
 --==================== BẢNG MÀU ====================
@@ -123,13 +263,36 @@ local FONTB = Enum.Font.GothamBold
 local FONTM = Enum.Font.GothamMedium
 
 --==================== GUI GỐC ====================
-local guiParent = PlayerGui
-if f_gethui then
-	local ok, res = pcall(f_gethui)
-	if ok and res then
-		guiParent = res
+-- dọn bản cũ trước (chạy lại nhiều lần không bị 2 menu chồng nhau đè lên nhau)
+local function cleanupOld(container)
+	if not container then
+		return
+	end
+	local ok, list = pcall(function()
+		return container:GetChildren()
+	end)
+	if not ok or not list then
+		return
+	end
+	for _, c in ipairs(list) do
+		if c.Name == "HNPS99Optimaze" then
+			pcall(function()
+				c:Destroy()
+			end)
+		end
 	end
 end
+
+cleanupOld(PlayerGui)
+if f_gethui then
+	local okHide, hideC = pcall(f_gethui)
+	if okHide and hideC then
+		cleanupOld(hideC)
+	end
+end
+
+-- đặt trong PlayerGui: chắc chắn ăn chuột / chạm trên mọi executor
+local guiParent = PlayerGui
 
 local gui = mk("ScreenGui", {
 	Name = "HNPS99Optimaze",
@@ -159,6 +322,8 @@ local main = mk("Frame", {
 	BackgroundColor3 = C.bg,
 	BackgroundTransparency = 0,
 	BorderSizePixel = 0,
+	Visible = true,
+	Active = true,
 	ClipsDescendants = false,
 	Parent = gui,
 })
@@ -232,7 +397,7 @@ local subLbl = mk("TextLabel", {
 -- badge FPS
 local fpsBadge = mk("Frame", {
 	Size = UDim2.fromOffset(96, 26),
-	Position = UDim2.new(1, -176, 0, 14),
+	Position = UDim2.new(1, -202, 0, 14),
 	BackgroundColor3 = C.panel2,
 	BorderSizePixel = 0,
 	Parent = header,
@@ -264,15 +429,18 @@ local fpsLbl = mk("TextLabel", {
 -- nút thu nhỏ / đóng
 local function iconBtn(text, xoff, color)
 	local b = mk("TextButton", {
-		Size = UDim2.fromOffset(28, 28),
-		Position = UDim2.new(1, xoff, 0, 13),
+		Size = UDim2.fromOffset(42, 42),
+		Position = UDim2.new(1, xoff, 0, 6),
 		BackgroundColor3 = C.panel2,
 		BorderSizePixel = 0,
 		Font = Enum.Font.GothamBold,
 		Text = text,
-		TextSize = 14,
+		TextSize = 20,
 		TextColor3 = color or C.dim,
 		AutoButtonColor = false,
+		Active = true,
+		Selectable = false,
+		ZIndex = 6,
 		Parent = header,
 	})
 	mk("UICorner", { CornerRadius = UDim.new(0, 8) }, b)
@@ -286,8 +454,8 @@ local function iconBtn(text, xoff, color)
 	return b
 end
 
-local minBtn = iconBtn("—", -72)
-local closeBtn = iconBtn("✕", -40, C.bad)
+local minBtn = iconBtn("—", -100)
+local closeBtn = iconBtn("✕", -52, C.bad)
 
 --==================== SIDEBAR ====================
 local sidebar = mk("Frame", {
@@ -429,97 +597,155 @@ mk("UICorner", { CornerRadius = UDim.new(1, 0) }, bubble)
 local bubbleStroke = mk("UIStroke", { Thickness = 2, Color = C.accent2, Transparency = 0.4 }, bubble)
 
 --==================== KÉO THẢ ====================
-local function makeDraggable(frame, handle, alsoMoveBubble)
+local function makeDraggable(frame, handle)
+	if not frame or not handle then
+		return
+	end
 	local dragging = false
-	local dragInput
 	local dragStart
 	local startPos
+
+	local function stop()
+		dragging = false
+		dragStart = nil
+		startPos = nil
+	end
 
 	handle.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
 			dragStart = input.Position
 			startPos = frame.Position
-			input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then
-					dragging = false
-				end
-			end)
-		end
-	end)
-
-	handle.InputChanged:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			dragInput = input
 		end
 	end)
 
 	track(UIS.InputChanged:Connect(function(input)
-		if dragging and input == dragInput then
-			local delta = input.Position - dragStart
-			frame.Position = UDim2.new(
-				startPos.X.Scale,
-				startPos.X.Offset + delta.X,
-				startPos.Y.Scale,
-				startPos.Y.Offset + delta.Y
-			)
+		if not dragging then
+			return
+		end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		if not dragStart or not startPos then
+			return
+		end
+		local delta = input.Position - dragStart
+		local px = startPos.X.Offset + delta.X
+		local py = startPos.Y.Offset + delta.Y
+		-- giữ menu luôn thấy được trên màn hình (tránh kéo tuột ra ngoài rồi mất menu)
+		local sz = frame.AbsoluteSize
+		local fw = (sz and sz.X and sz.X > 0) and sz.X or 540
+		local fh = (sz and sz.Y and sz.Y > 0) and sz.Y or 400
+		local vw = (vp and vp.X and vp.X > 0) and vp.X or 1280
+		local vh = (vp and vp.Y and vp.Y > 0) and vp.Y or 720
+		local keep = 76
+		local cx = startPos.X.Scale * vw + px
+		local cy = startPos.Y.Scale * vh + py
+		cx = math.max(keep - fw / 2, math.min(vw - keep + fw / 2, cx))
+		cy = math.max(keep - fh / 2, math.min(vh - keep + fh / 2, cy))
+		px = cx - startPos.X.Scale * vw
+		py = cy - startPos.Y.Scale * vh
+		frame.Position = UDim2.new(
+			startPos.X.Scale,
+			px,
+			startPos.Y.Scale,
+			py
+		)
+	end))
+
+	-- nhấc tay là dừng kéo, tránh kẹt trạng thái kéo (menu bay theo tay, bấm không ăn)
+	track(UIS.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			stop()
 		end
 	end))
+	handle.InputEnded:Connect(function()
+		stop()
+	end)
 end
 
-makeDraggable(main, header, false)
+makeDraggable(main, header)
 
 --==================== ANIMATION MỞ / ĐÓNG ====================
 local isOpen = true
-local busy = false
+local openToken = 0
 local openPos = UDim2.new(0.5, 0, 0.5, 0)
+local lastPos = UDim2.new(0.5, 0, 0.5, 0)
 
 local function setOpen(state)
-	if busy or state == isOpen then
+	state = state and true or false
+	if state == isOpen then
 		return
 	end
-	busy = true
 	isOpen = state
+	openToken = openToken + 1
+	local token = openToken
 
 	if state then
 		main.Visible = true
+		main.GroupTransparency = 0
 		bubble.Visible = false
-		main.GroupTransparency = 1
-		main.Position = UDim2.new(0.5, 0, 0.5, 26)
+		main.Position = UDim2.new(lastPos.X.Scale, lastPos.X.Offset, lastPos.Y.Scale, lastPos.Y.Offset + 26)
 		main.Size = UDim2.fromOffset(520, 388)
-		tween(main, 0.28, {
-			GroupTransparency = 0,
-			Position = openPos,
+		tween(main, 0.26, {
+			Position = lastPos,
 			Size = UDim2.fromOffset(540, 400),
 		}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
-		task.delay(0.28, function()
-			busy = false
+		after(0.26, function()
+			if token ~= openToken then
+				return
+			end
+			main.Position = lastPos
+			main.Size = UDim2.fromOffset(540, 400)
 		end)
 	else
-		tween(main, 0.2, {
-			GroupTransparency = 1,
+		-- nhớ chỗ đang đứng để mở lại đúng chỗ đó (không nhảy về giữa)
+		lastPos = main.Position
+		tween(main, 0.16, {
 			Position = UDim2.new(0.5, 0, 0.5, 22),
 			Size = UDim2.fromOffset(516, 384),
 		})
-		task.delay(0.2, function()
+		local done = false
+		local function finishClosed()
+			if done then
+				return
+			end
+			done = true
+			if token ~= openToken then
+				return
+			end
 			main.Visible = false
 			main.GroupTransparency = 0
-			busy = false
+			main.Position = lastPos
+			main.Size = UDim2.fromOffset(540, 400)
 			bubble.Visible = true
-			bubble.Size = UDim2.fromOffset(0, 0)
-			tween(bubble, 0.26, { Size = UDim2.fromOffset(52, 52) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+			bubble.Size = UDim2.fromOffset(52, 52)
+			tween(bubble, 0.24, { Size = UDim2.fromOffset(52, 52) }, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+		end
+		-- luôn ẩn sau 0.16s dù hiệu ứng có chạy hay không
+		after(0.16, finishClosed)
+		-- chốt hạ lần 2 bằng Heartbeat: có executor task.delay không chạy, phải chắc chắn đóng được
+		local t0 = os.clock()
+		local conn
+		conn = RunService.Heartbeat:Connect(function()
+			if done or token ~= openToken or (os.clock() - t0) > 0.45 then
+				pcall(function()
+					conn:Disconnect()
+				end)
+				finishClosed()
+			end
 		end)
 	end
 end
 
-minBtn.MouseButton1Click:Connect(function()
+bind(minBtn, function()
 	setOpen(false)
 	notify("Thu nhỏ menu — bấm 🚀 để mở lại", C.dim)
 end)
 
-closeBtn.MouseButton1Click:Connect(function()
-	notify("Đã đóng menu — bấm 🚀 để mở lại", C.dim)
+bind(closeBtn, function()
 	setOpen(false)
+	notify("Đã đóng menu — bấm 🚀 để mở lại", C.dim)
 end)
 
 --==================== BONG BÓNG KÉO THẢ ====================
@@ -552,11 +778,17 @@ do
 			if dragging then
 				local delta = input.Position - dragStart
 				moved = moved + math.abs(delta.X) + math.abs(delta.Y)
+				local vw = (vp and vp.X) or 1280
+				local vh = (vp and vp.Y) or 720
+				local bx = startPos.X.Scale * vw + startPos.X.Offset + delta.X
+				local by = startPos.Y.Scale * vh + startPos.Y.Offset + delta.Y
+				bx = math.max(2, math.min(vw - 54, bx))
+				by = math.max(2, math.min(vh - 54, by))
 				bubble.Position = UDim2.new(
 					startPos.X.Scale,
-					startPos.X.Offset + delta.X,
+					bx - startPos.X.Scale * vw,
 					startPos.Y.Scale,
-					startPos.Y.Offset + delta.Y
+					by - startPos.Y.Scale * vh
 				)
 			end
 		end
@@ -1121,22 +1353,25 @@ local function makeSwitch(parent, id, label, desc, default, applyFn)
 
 	local function render(animate)
 		if value then
-			tween(track, animate and 0.18 or 0.01, { BackgroundColor3 = C.accent })
-			tween(knob, animate and 0.18 or 0.01, {
-				Position = UDim2.new(1, -19, 0.5, -8),
-				BackgroundColor3 = Color3.fromRGB(255, 255, 255),
-			})
+			-- áp thẳng trước (tween hỏng vẫn thấy công tắc đổi trạng thái)
+			track.BackgroundColor3 = C.accent
+			knob.Position = UDim2.new(1, -19, 0.5, -8)
+			knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 			if lbl then
-				tween(lbl, 0.15, { TextColor3 = Color3.fromRGB(255, 255, 255) })
+				lbl.TextColor3 = Color3.fromRGB(255, 255, 255)
+			end
+			if animate then
+				tween(knob, 0.18, { Position = UDim2.new(1, -19, 0.5, -8) })
 			end
 		else
-			tween(track, animate and 0.18 or 0.01, { BackgroundColor3 = Color3.fromRGB(52, 56, 76) })
-			tween(knob, animate and 0.18 or 0.01, {
-				Position = UDim2.new(0, 3, 0.5, -8),
-				BackgroundColor3 = Color3.fromRGB(180, 186, 210),
-			})
+			track.BackgroundColor3 = Color3.fromRGB(52, 56, 76)
+			knob.Position = UDim2.new(0, 3, 0.5, -8)
+			knob.BackgroundColor3 = Color3.fromRGB(180, 186, 210)
 			if lbl then
-				tween(lbl, 0.15, { TextColor3 = C.text })
+				lbl.TextColor3 = C.text
+			end
+			if animate then
+				tween(knob, 0.18, { Position = UDim2.new(0, 3, 0.5, -8) })
 			end
 		end
 	end
@@ -1165,7 +1400,7 @@ local function makeSwitch(parent, id, label, desc, default, applyFn)
 
 	api.row = row
 
-	click.MouseButton1Click:Connect(function()
+	bind(click, function()
 		api.set(not value)
 	end)
 
@@ -1204,15 +1439,12 @@ local function makeButton(parent, text, color, onClick, height)
 		tween(b, 0.14, { Size = UDim2.new(1, 0, 0, height or 40) })
 	end)
 
-	b.MouseButton1Click:Connect(function()
-		tween(b, 0.08, { BackgroundColor3 = Color3.fromRGB(255, 255, 255) })
-		task.delay(0.09, function()
-			tween(b, 0.16, { BackgroundColor3 = orig })
+	bind(b, function()
+		b.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		after(0.1, function()
+			b.BackgroundColor3 = orig
 		end)
-		local ok, err = pcall(onClick)
-		if not ok then
-			notify("Lỗi: " .. tostring(err), C.bad)
-		end
+		onClick()
 	end)
 
 	return b
@@ -1262,34 +1494,47 @@ local tabIcons = {}
 local currentTab = nil
 
 local function switchTab(id)
-	if currentTab == id then
+	local np = pages[id]
+	if not np then
 		return
 	end
 	local oldId = currentTab
+	if oldId == id and np.Visible and np.GroupTransparency == 0 then
+		return
+	end
 	currentTab = id
 
-	local np = pages[id]
-	if np then
-		np.Visible = true
-		np.GroupTransparency = 1
-		np.Position = UDim2.new(0, 14, 0, 0)
-		tween(np, 0.24, { GroupTransparency = 0, Position = UDim2.new(0, 0, 0, 0) })
+	-- Ẩn NGAY trang cũ. Không chờ hiệu ứng: nếu tween không chạy thì trang cũ
+	-- nằm đè lên trang mới, bấm vào là "không hiện gì".
+	local op = pages[oldId]
+	if op and op ~= np then
+		op.Visible = false
+		op.GroupTransparency = 0
+		op.Position = UDim2.new(0, 0, 0, 0)
 	end
 
-	local op = pages[oldId]
-	if op then
-		tween(op, 0.12, { GroupTransparency = 1 })
-		task.delay(0.12, function()
-			if currentTab ~= oldId then
-				op.Visible = false
-				op.GroupTransparency = 0
-			end
-		end)
-	end
+	-- Hiện NGAY trang mới, độ đục = 0 luôn. Hiệu ứng chỉ là phụ, hỏng vẫn dùng được.
+	np.Visible = true
+	np.GroupTransparency = 0
+	np.Position = UDim2.new(0, 12, 0, 0)
+	after(0.22, function()
+		if currentTab == id then
+			np.Position = UDim2.new(0, 0, 0, 0)
+		end
+	end)
+	tween(np, 0.22, { Position = UDim2.new(0, 0, 0, 0) })
 
 	local btn = tabButtons[id]
-	if btn then
-		tween(indicator, 0.2, { Position = UDim2.fromOffset(6, btn.AbsolutePosition.Y - sidebar.AbsolutePosition.Y) }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+	if btn and indicator then
+		local okY, by = pcall(function()
+			return btn.AbsolutePosition.Y
+		end)
+		local okS, sy = pcall(function()
+			return sidebar.AbsolutePosition.Y
+		end)
+		local y = ((okY and by) or 0) - ((okS and sy) or 0)
+		indicator.Position = UDim2.fromOffset(6, y)
+		tween(indicator, 0.2, { Position = UDim2.fromOffset(6, y) }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 	end
 
 	for tid, b in pairs(tabButtons) do
@@ -1382,7 +1627,7 @@ for i, t in ipairs(TABS) do
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	}, page)
 
-	btn.MouseButton1Click:Connect(function()
+	bind(btn, function()
 		switchTab(t.id)
 	end)
 	btn.MouseEnter:Connect(function()
@@ -1564,6 +1809,13 @@ do
 	hint.LayoutOrder = order()
 
 	sectionLabel(p, "RESET").LayoutOrder = order()
+
+	local closeMenuBtn = makeButton(p, "⏹  Đóng menu (mở lại bằng 🚀)", Color3.fromRGB(58, 44, 78), function()
+		setOpen(false)
+		notify("Đã đóng menu — bấm nút 🚀 để mở lại", C.dim)
+	end, 40)
+	closeMenuBtn.LayoutOrder = order()
+	closeMenuBtn.TextColor3 = C.text
 
 	local resetBtn = makeButton(p, "♻  Tắt toàn bộ tính năng", Color3.fromRGB(70, 40, 52), function()
 		for _, name in ipairs({ "super", "lag", "fps", "ram", "fx", "shadow", "textures", "hide", "white", "delmap" }) do
